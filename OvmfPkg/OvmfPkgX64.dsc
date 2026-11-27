@@ -922,6 +922,44 @@
       # Parking it costs no detection class: the stack-buffer-overflow control
       # lives in SanBenchDxe, which keeps its stack instrumentation -- bench_cases.py says
       # as much in as many words -- and no other module reported a stack finding at all.
+      #
+      # TRIED AND RE-PARKED 2026-11-27, and the gap is now a different one.
+      #
+      # All three pieces the paragraph above asks for were built: AsanLib reads the
+      # stack extent from gEfiHobMemoryAllocStackGuid (DxeIpl calls UpdateStackHob
+      # with the DXE stack right before SwitchStack, so it describes the stack in
+      # use), __asan_handle_no_return unpoisons from the current frame to the top of
+      # that extent, and CoreExit calls it by hand before LongJump -- the by-hand
+      # call being the piece that was missing, since clang emits none there and that
+      # is verified: NORETURN appears 0 times in BaseLib.h and DebugLib.h.
+      #
+      # It fixed what it claimed and was REVERTED anyway. With the flag off and all
+      # three in place, Hand/Locate.c appeared in ZERO of 20 case logs -- so the
+      # no-return hook really was the Locate.c mechanism and that question is answered.
+      #
+      # It was reverted because it broke the board in a way not understood. With the
+      # hook in the tree the control row FAILS, reporting on correct code, and every
+      # case boot carries 37-60 MB of serial against 53-66 KB healthy, with millions of
+      # heap-use-after-free reports against shadow magic 0xFD. Three facts say the cause
+      # is NOT this flag and NOT the stack:
+      #
+      #   * it persists with -asan-stack=0 BACK ON and DxeCore frame-redzone sites at 0
+      #   * 0xFD is kAsanHeapFreeMagic, not any stack redzone magic
+      #   * the stack shadow itself is clean -- dumped where AsanLib finds the stack it
+      #     holds only 0xF1/0xF2/0xF3 live frame redzones and no 0xFD at all
+      #
+      # The last known-good board (control PASS, 11 of 12) is the tree WITHOUT the hook,
+      # so the hook is implicated and the mechanism is unexplained: an unpoison cannot
+      # by itself produce reports. Reverted rather than shipped on a guess.
+      #
+      # Also unexplained, and recorded so it is not re-derived: a build carrying a
+      # read-only diagnostic loop over the stack shadow did NOT storm, three repeats out
+      # of three, while the same tree without it storms 20 out of 20.
+      #
+      # So two questions are open, and they are separate. Why instrumenting the core
+      # stack is wanted at all is settled -- Locate.c is the hook. Why adding the hook
+      # produces 0xFD reads is not, and the next person should start from a
+      # CopyMemWrapper.c report ip with the hook re-applied, not from Locate.c.
       *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -mllvm -asan-stack=0
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
@@ -2150,6 +2188,44 @@
       # Parking it costs no detection class: the stack-buffer-overflow control
       # lives in SanBenchDxe, which keeps its stack instrumentation -- bench_cases.py says
       # as much in as many words -- and no other module reported a stack finding at all.
+      #
+      # TRIED AND RE-PARKED 2026-11-27, and the gap is now a different one.
+      #
+      # All three pieces the paragraph above asks for were built: AsanLib reads the
+      # stack extent from gEfiHobMemoryAllocStackGuid (DxeIpl calls UpdateStackHob
+      # with the DXE stack right before SwitchStack, so it describes the stack in
+      # use), __asan_handle_no_return unpoisons from the current frame to the top of
+      # that extent, and CoreExit calls it by hand before LongJump -- the by-hand
+      # call being the piece that was missing, since clang emits none there and that
+      # is verified: NORETURN appears 0 times in BaseLib.h and DebugLib.h.
+      #
+      # It fixed what it claimed and was REVERTED anyway. With the flag off and all
+      # three in place, Hand/Locate.c appeared in ZERO of 20 case logs -- so the
+      # no-return hook really was the Locate.c mechanism and that question is answered.
+      #
+      # It was reverted because it broke the board in a way not understood. With the
+      # hook in the tree the control row FAILS, reporting on correct code, and every
+      # case boot carries 37-60 MB of serial against 53-66 KB healthy, with millions of
+      # heap-use-after-free reports against shadow magic 0xFD. Three facts say the cause
+      # is NOT this flag and NOT the stack:
+      #
+      #   * it persists with -asan-stack=0 BACK ON and DxeCore frame-redzone sites at 0
+      #   * 0xFD is kAsanHeapFreeMagic, not any stack redzone magic
+      #   * the stack shadow itself is clean -- dumped where AsanLib finds the stack it
+      #     holds only 0xF1/0xF2/0xF3 live frame redzones and no 0xFD at all
+      #
+      # The last known-good board (control PASS, 11 of 12) is the tree WITHOUT the hook,
+      # so the hook is implicated and the mechanism is unexplained: an unpoison cannot
+      # by itself produce reports. Reverted rather than shipped on a guess.
+      #
+      # Also unexplained, and recorded so it is not re-derived: a build carrying a
+      # read-only diagnostic loop over the stack shadow did NOT storm, three repeats out
+      # of three, while the same tree without it storms 20 out of 20.
+      #
+      # So two questions are open, and they are separate. Why instrumenting the core
+      # stack is wanted at all is settled -- Locate.c is the hook. Why adding the hook
+      # produces 0xFD reads is not, and the next person should start from a
+      # CopyMemWrapper.c report ip with the hook re-applied, not from Locate.c.
       *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -mllvm -asan-stack=0
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
