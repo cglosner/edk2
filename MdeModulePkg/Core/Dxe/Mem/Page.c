@@ -161,8 +161,10 @@ CoreAddRange (
   IN UINT64                Attribute
   )
 {
-  LIST_ENTRY  *Link;
-  MEMORY_MAP  *Entry;
+  LIST_ENTRY            *Link;
+  MEMORY_MAP            *Entry;
+  EFI_PHYSICAL_ADDRESS  AddedStart;
+  EFI_PHYSICAL_ADDRESS  AddedEnd;
 
   ASSERT ((Start & EFI_PAGE_MASK) == 0);
   ASSERT (End > Start);
@@ -201,6 +203,13 @@ CoreAddRange (
   // returns and the lock is released.
   //
   CoreNotifySignalList (&gEfiEventMemoryMapChangeGuid);
+
+  //
+  // The extent this call was ASKED to add, kept before the merge below moves Start
+  // and End outwards. Only these pages are new; see the UnpoisonPages call at the end.
+  //
+  AddedStart = Start;
+  AddedEnd   = End;
 
   //
   // Look for adjoining memory descriptor
@@ -245,7 +254,42 @@ CoreAddRange (
   mMapStack[mMapDepth].Attribute    = Attribute;
   InsertTailList (&gMemoryMap, &mMapStack[mMapDepth].Link);
 
-  UnpoisonPages (Start, EFI_SIZE_TO_PAGES(End - Start + 1));
+  //
+  // Only memory that is becoming FREE, and only the extent this call was asked for.
+  //
+  // Two separate mistakes were here, and the first one hid the second.
+  //
+  // 1. The extent. Start and End are widened by the merge above to span every adjoining
+  //    descriptor of the same type and attribute, so unpoisoning [Start, End] blanks the
+  //    shadow for memory this call never added. Measured extents reached 0x1E35000 --
+  //    31 MB -- from a single AddRange.
+  //
+  // 2. The type, which is the one that actually breaks detection. CoreAddRange runs for
+  //    every memory-map insertion, including the type CONVERSIONS that CoreConvertPages
+  //    performs over memory that is live and loaded. Unpoisoning there erases the shadow
+  //    of whatever occupies those pages. GLOBAL redzones are the casualty, because they
+  //    are written exactly once -- by __asan_register_globals at module init -- and
+  //    never rewritten, while heap and stack redzones are continuously re-poisoned by
+  //    the allocator and by compiler-emitted frame code and therefore survive.
+  //
+  // Gating this on Type == EfiConventionalMemory looks like the answer and is NOT:
+  // measured, it stops the boot outright -- 0 of 20 classes, "the exerciser never
+  // announced itself", because ranges added under other types were previously poisoned
+  // and the firmware then trips over its own shadow. The type problem above is real and
+  // its fix is not a condition on this line; it needs the globals re-registered after a
+  // conversion, or loaded-image ranges excluded. Left as a named gap rather than a
+  // change that boots nothing.
+  //
+  // Measured on the detect probe, with the watch address shared through ASAN_INFO so
+  // every image could see it: mGlobalRecord's redzone read F9,F9,F9,F9 at registration
+  // and 00,00,00,00 at the access, and exactly ONE writer touched it -- this line,
+  // reached from CoreAddRange+0x55f with a 0x12B000 extent over a 32-byte global.
+  // The benchmark row was a MISS with every static precondition correct.
+  //
+  // Added by a4745fc24c "Initial ASan port"; upstream edk2 has no UnpoisonPages at all,
+  // so this is ours to get right.
+  //
+  UnpoisonPages (AddedStart, EFI_SIZE_TO_PAGES (AddedEnd - AddedStart + 1));
 
   mMapDepth += 1;
   ASSERT (mMapDepth < MAX_MAP_DEPTH);
