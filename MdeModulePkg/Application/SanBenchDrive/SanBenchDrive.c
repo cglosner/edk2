@@ -131,6 +131,29 @@ CaseStackOverflow (
 }
 
 //
+// The same 64-into-32 as above against a global instead of a frame. Separate case rather
+// than a second Length on the stack one: these are different detectors -- the stack
+// redzone is written inline by the compiler and suppressed by -asan-stack=0, the global
+// redzone is written by AsanLib at module init and is not -- and a single case cannot
+// report which of the two answered.
+//
+STATIC
+VOID
+CaseGlobalOverflow (
+  VOID
+  )
+{
+  UINT8  Blob[64];
+  UINTN  Index;
+
+  for (Index = 0; Index < sizeof (Blob); Index++) {
+    Blob[Index] = 0xA5;
+  }
+
+  mMem->GlobalRecord (mMem, Blob, sizeof (Blob));   // 64 into a 32 byte global
+}
+
+//
 // On the heap, not the stack -- deliberately, and not for want of the case above. This one
 // measures the heap path, which is instrumented platform wide; the stack path is per
 // module, because the compiler writes frame redzones inline and unconditionally and a
@@ -474,6 +497,21 @@ CaseSmmPoolOverflow (
   SmmRaise (SAN_BENCH_SMM_CMD_POOL_OVERFLOW, SAN_BENCH_SMM_DATA_BYTES);
 }
 
+//
+// Region checks are already armed for the whole sequence by the AsanSetRegionChecks
+// (TRUE) below, and that write goes into the shared HOB rather than into this image's
+// own copy -- which is the only reason a DXE application can arm a check that an SMM
+// driver performs.
+//
+STATIC
+VOID
+CaseSmmCallout (
+  VOID
+  )
+{
+  SmmRaise (SAN_BENCH_SMM_CMD_CALLOUT, 0);
+}
+
 STATIC
 VOID
 CaseSmmPoolUseAfterFree (
@@ -518,6 +556,7 @@ STATIC CONST SAN_BENCH_ENTRY  mCases[] = {
   { "variable-size-trusted",  CaseVariableSizeTrusted, FALSE },
   { "use-after-free",         CaseUseAfterFree,        FALSE },
   { "stack-buffer-overflow",  CaseStackOverflow,       FALSE },
+  { "global-buffer-overflow", CaseGlobalOverflow,      FALSE },
   //
   // The SMM cases sit before the two destructive DXE ones so a whole-sequence run
   // reaches them. The SMM double free is marked destructive for the same reason the DXE
@@ -525,6 +564,7 @@ STATIC CONST SAN_BENCH_ENTRY  mCases[] = {
   // what follows it in the same boot is measuring that rather than itself.
   //
   { "smm-control",            CaseSmmControl,          FALSE },
+  { "smm-callout",            CaseSmmCallout,          FALSE },
   { "smm-pool-overflow",      CaseSmmPoolOverflow,     FALSE },
   { "smm-pool-use-after-free", CaseSmmPoolUseAfterFree, FALSE },
   { "smm-page-use-after-free", CaseSmmPageUseAfterFree, FALSE },

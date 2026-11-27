@@ -63,11 +63,37 @@
   #
   DEFINE ASAN_SMM = TRUE
 !endif
+!ifndef ASAN_USE_AFTER_SCOPE
   #
-  # Named so an opt-in site can restate it. Every such site must repeat the flags
-  # verbatim, because "==" replaces: an entry listing a subset silently turns the rest off.
+  # Detect a local used after its lexical block has ended. OFF by default, and the default
+  # is not a judgement about the class -- it is that the class has never been measured
+  # honestly here.
   #
+  # The runtime support is real and always has been: __asan_poison_stack_memory poisons
+  # with kAsanStackMidRedzoneMagic and __asan_unpoison_stack_memory clears it. What was
+  # NOT real was the measurement. Both of those functions, and both alloca hooks beside
+  # them, each did an unconditional SerialOutput on entry, and the compiler calls them on
+  # scope entry and exit of every instrumented block. The recorded verdict that enabling
+  # this "#GPs the boot" was reached with those prints in place, so it measured a few
+  # hundred thousand polled serial writes before BDS, not the poisoning. The prints are
+  # gone; this knob is what lets the real question be asked without destabilising a
+  # default build while it is being asked.
+  #
+  DEFINE ASAN_USE_AFTER_SCOPE = FALSE
+!endif
+  #
+  # Named so an opt-in site can restate it -- and every site in the platform DSC now
+  # restates it by reference rather than by value. Six of them used to carry the flag
+  # string literally, which made this define the source of truth for four sites and a
+  # decoration for six: toggling use-after-scope here would have changed nothing at any
+  # of them. Expanding the macro is also the only safe way to restate, because "==" is a
+  # replace and a site listing a subset silently turns the rest off.
+  #
+!if "$(ASAN_USE_AFTER_SCOPE)" == "TRUE"
+  DEFINE ASAN_SAN_FLAGS = -fsanitize=address -fsanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address
+!else
   DEFINE ASAN_SAN_FLAGS = -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address
+!endif
 
 !if "$(ASAN_SCOPE)" != "off"
 #

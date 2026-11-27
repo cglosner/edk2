@@ -127,6 +127,28 @@ EFI_STATUS
   IN UINTN                      Length
   );
 
+/**
+  Write Length bytes into a 32 byte FILE-SCOPE array.
+
+  Correct for Length <= 32. Above that it runs off a global rather than a heap allocation
+  or a frame, which is a third detector again: clang emits a redzone after every
+  instrumented global and AsanLib poisons it from __asan_register_globals at module init,
+  so this reports whenever globals instrumentation is on -- which it is by default, since
+  nothing in SAN_FLAGS passes -mllvm -asan-globals=0.
+
+  Kept distinct from StackRecord on purpose. That case is the only one whose verdict turns
+  on -asan-stack, and a board green on it says nothing about globals; this one is the only
+  one whose verdict turns on the globals registration path, and nothing else here exercises
+  __asan_register_globals at all.
+**/
+typedef
+EFI_STATUS
+(EFIAPI *SAN_BENCH_GLOBAL_RECORD)(
+  IN SAN_BENCH_MEMORY_PROTOCOL  *This,
+  IN VOID                       *Record,
+  IN UINTN                      Length
+  );
+
 struct _SAN_BENCH_MEMORY_PROTOCOL {
   SAN_BENCH_COPY_RECORD      CopyRecord;
   SAN_BENCH_READ_ENTRY       ReadEntry;
@@ -135,6 +157,7 @@ struct _SAN_BENCH_MEMORY_PROTOCOL {
   SAN_BENCH_RELEASE_SESSION  ReleaseSession;
   SAN_BENCH_USE_SESSION      UseSession;
   SAN_BENCH_STACK_RECORD     StackRecord;
+  SAN_BENCH_GLOBAL_RECORD    GlobalRecord;
 };
 
 /**
@@ -261,6 +284,20 @@ typedef struct {
 #define SAN_BENCH_SMM_CMD_POOL_UAF       0x03
 #define SAN_BENCH_SMM_CMD_DOUBLE_FREE    0x04
 #define SAN_BENCH_SMM_CMD_PAGE_UAF       0x05
+#define SAN_BENCH_SMM_CMD_CALLOUT        0x06
+
+//
+// Inside the 4 MB flash window FwSanDxe registers as protected. Not a guess and not a
+// constant that has to agree with one in another file by inspection: the DXE
+// foreign-pointer case reads this same window, so the read is already known to be
+// serviceable on this platform rather than a fault dressed up as a detection.
+//
+// The point of the SMM arm is linkage, not the address. foreign-region has only ever
+// been raised from AsanMemoryLibRepStr's CopyMem, which the SMM sections do not link, so
+// no SMI handler's own code has ever been region-checked. This command is what says
+// whether moving the check onto AsanLib's access path changed that.
+//
+#define SAN_BENCH_SMM_FOREIGN_ADDRESS  0xFFC00040ULL
 
 //
 // What SanBenchSmm prints on the sanitizer's own wire at registration, so a report can

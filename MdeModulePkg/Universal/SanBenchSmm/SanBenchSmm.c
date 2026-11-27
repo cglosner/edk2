@@ -247,6 +247,27 @@ SanBenchSmmPageUseAfterFree (
   A board with no negative control cannot tell a sanitizer that detects faults from one
   that reports on everything it is shown, so this case must produce no report at all.
 **/
+/**
+  Read memory this handler has no business reading, from inside the SMI.
+
+  The shape of an SMM callout: a handler dereferencing an address that is neither SMRAM
+  nor its communication buffer. Nothing is corrupted and nothing is freed, so unlike the
+  pool cases this one is safe to run in any order.
+
+  A direct volatile load and deliberately not CopyMem. The SMM sections resolve
+  BaseMemoryLib to the uninstrumented BaseMemoryLibRepStr -- mapping the Asan instance in
+  is a closed experiment, 282995 iterations to 66 -- so a CopyMem here would be checked by
+  nothing at all and the case would score a silent FAIL for the wrong reason.
+**/
+STATIC
+VOID
+SanBenchSmmCallout (
+  VOID
+  )
+{
+  mSanBenchSmmSink = *(volatile UINT8 *)(UINTN)SAN_BENCH_SMM_FOREIGN_ADDRESS;
+}
+
 STATIC
 VOID
 SanBenchSmmControl (
@@ -342,6 +363,10 @@ SanBenchSmmHandler (
 
     case SAN_BENCH_SMM_CMD_PAGE_UAF:
       SanBenchSmmPageUseAfterFree ();
+      break;
+
+    case SAN_BENCH_SMM_CMD_CALLOUT:
+      SanBenchSmmCallout ();
       break;
 
     default:

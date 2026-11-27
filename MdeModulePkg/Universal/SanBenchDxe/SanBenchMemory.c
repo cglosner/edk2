@@ -305,6 +305,55 @@ SanBenchStackRecord (
   return EFI_SUCCESS;
 }
 
+//
+// File scope and not const, so clang emits it with a redzone and registers it through
+// __asan_register_globals. A const array lands in .rodata and is not instrumented, and a
+// local would be the StackRecord case over again.
+//
+STATIC UINT8  mGlobalRecord[32];
+
+/**
+  Global overflow above 32 bytes.
+
+  Same shape as SanBenchStackRecord and a different detector: the redzone here is written
+  once at module init by AsanLib rather than inline on every call by the compiler, so this
+  reports independently of -asan-stack.
+**/
+STATIC
+EFI_STATUS
+EFIAPI
+SanBenchGlobalRecord (
+  IN SAN_BENCH_MEMORY_PROTOCOL  *This,
+  IN VOID                       *Record,
+  IN UINTN                      Length
+  )
+{
+  if (Record == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  //
+  // Bounded for the same reason the stack case is: clang pads a global's redzone to the
+  // shadow granule and no further, so a Length of thousands walks out of the redzone and
+  // into whatever global follows -- which reports as an overflow of THAT object and
+  // scores the wrong class.
+  //
+  if (Length > sizeof (mGlobalRecord) * 4) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  CopyMem (mGlobalRecord, Record, Length);   // past the end when Length > 32
+
+  //
+  // Consume it so the copy cannot be dropped as dead.
+  //
+  if (mGlobalRecord[0] == 0xFF) {
+    return EFI_ABORTED;
+  }
+
+  return EFI_SUCCESS;
+}
+
 SAN_BENCH_MEMORY_PROTOCOL  gSanBenchMemory = {
   SanBenchCopyRecord,
   SanBenchReadEntry,
@@ -312,5 +361,6 @@ SAN_BENCH_MEMORY_PROTOCOL  gSanBenchMemory = {
   SanBenchFillTable,
   SanBenchReleaseSession,
   SanBenchUseSession,
-  SanBenchStackRecord
+  SanBenchStackRecord,
+  SanBenchGlobalRecord
 };

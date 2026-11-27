@@ -922,7 +922,7 @@
       # Parking it costs no detection class: the stack-buffer-overflow control
       # lives in SanBenchDxe, which keeps its stack instrumentation -- bench_cases.py says
       # as much in as many words -- and no other module reported a stack finding at all.
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address -mllvm -asan-stack=0
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -mllvm -asan-stack=0
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
       NULL|MdeModulePkg/Library/AsanLib/AsanLib.inf
@@ -1159,9 +1159,9 @@
       # reporting path: cases 0-3 must be recorded as objectives, case 4 must not.
       #
 !if "$(ASAN_FUZZER)" == "qemu"
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address -D ASAN_SELFTEST_BACKEND_QEMU
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -D ASAN_SELFTEST_BACKEND_QEMU
 !else
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address -D ASAN_SELFTEST_ALL
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -D ASAN_SELFTEST_ALL
 !endif
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
@@ -1172,7 +1172,7 @@
     <BuildOptions>
       # restate the toolchain's own SAN_FLAGS: "==" replaces, and appending would be
       # countered by the global "off" above
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS)
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
       NULL|MdeModulePkg/Library/AsanLib/AsanLib.inf
@@ -2150,7 +2150,7 @@
       # Parking it costs no detection class: the stack-buffer-overflow control
       # lives in SanBenchDxe, which keeps its stack instrumentation -- bench_cases.py says
       # as much in as many words -- and no other module reported a stack finding at all.
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address -mllvm -asan-stack=0
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -mllvm -asan-stack=0
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
       NULL|MdeModulePkg/Library/AsanLib/AsanLib.inf
@@ -2293,7 +2293,7 @@
     <BuildOptions>
       # restate the toolchain's own SAN_FLAGS: "==" replaces, and appending would be
       # countered by the global "off" above
-      *_CLANGSAN_X64_SAN_FLAGS == -fsanitize=address -fno-sanitize-address-use-after-scope -mllvm -asan-stack-dynamic-alloca=0 -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-force-dynamic-shadow=true -fsanitize=undefined -fno-sanitize=alignment -Wno-frame-address
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS)
     <LibraryClasses>
       AsanLib|MdeModulePkg/Library/AsanLib/AsanLib.inf
       NULL|MdeModulePkg/Library/AsanLib/AsanLib.inf
