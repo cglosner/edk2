@@ -161,10 +161,8 @@ CoreAddRange (
   IN UINT64                Attribute
   )
 {
-  LIST_ENTRY            *Link;
-  MEMORY_MAP            *Entry;
-  EFI_PHYSICAL_ADDRESS  AddedStart;
-  EFI_PHYSICAL_ADDRESS  AddedEnd;
+  LIST_ENTRY  *Link;
+  MEMORY_MAP  *Entry;
 
   ASSERT ((Start & EFI_PAGE_MASK) == 0);
   ASSERT (End > Start);
@@ -203,13 +201,6 @@ CoreAddRange (
   // returns and the lock is released.
   //
   CoreNotifySignalList (&gEfiEventMemoryMapChangeGuid);
-
-  //
-  // The extent this call was ASKED to add, kept before the merge below moves Start
-  // and End outwards. Only these pages are new; see the UnpoisonPages call at the end.
-  //
-  AddedStart = Start;
-  AddedEnd   = End;
 
   //
   // Look for adjoining memory descriptor
@@ -255,42 +246,22 @@ CoreAddRange (
   InsertTailList (&gMemoryMap, &mMapStack[mMapDepth].Link);
 
   //
-  // Only memory that is becoming FREE, and only the extent this call was asked for.
+  // No shadow work here, deliberately. CoreAddRange runs for every memory-map insertion
+  // and cannot tell its callers apart: CoreAddMemoryDescriptor and PromoteMemoryResource
+  // are adding memory the map has never held, while CoreConvertPagesEx is re-inserting
+  // memory that may be live and loaded. Only the caller knows which, so each one clears
+  // the shadow for itself -- see the UnpoisonPages calls in all three.
   //
-  // Two separate mistakes were here, and the first one hid the second.
+  // It used to be done here, over [Start, End], and that was wrong twice over: the merge
+  // above widens Start and End across every adjoining descriptor, so the blanked extent
+  // reached 31 MB from a single AddRange; and running at all on a conversion over live
+  // memory erased the shadow of whatever occupied it. Both faults are structurally gone
+  // now, because a caller only ever names the range it asked for. See CoreConvertPagesEx
+  // for which conversions still need it and why the rest must not have it.
   //
-  // 1. The extent. Start and End are widened by the merge above to span every adjoining
-  //    descriptor of the same type and attribute, so unpoisoning [Start, End] blanks the
-  //    shadow for memory this call never added. Measured extents reached 0x1E35000 --
-  //    31 MB -- from a single AddRange.
+  // The call was added here by a4745fc24c "Initial ASan port"; upstream edk2 has no
+  // UnpoisonPages at all, so this is ours to get right.
   //
-  // 2. The type, which is the one that actually breaks detection. CoreAddRange runs for
-  //    every memory-map insertion, including the type CONVERSIONS that CoreConvertPages
-  //    performs over memory that is live and loaded. Unpoisoning there erases the shadow
-  //    of whatever occupies those pages. GLOBAL redzones are the casualty, because they
-  //    are written exactly once -- by __asan_register_globals at module init -- and
-  //    never rewritten, while heap and stack redzones are continuously re-poisoned by
-  //    the allocator and by compiler-emitted frame code and therefore survive.
-  //
-  // Gating this on Type == EfiConventionalMemory looks like the answer and is NOT:
-  // measured, it stops the boot outright -- 0 of 20 classes, "the exerciser never
-  // announced itself", because ranges added under other types were previously poisoned
-  // and the firmware then trips over its own shadow. The type problem above is real and
-  // its fix is not a condition on this line; it needs the globals re-registered after a
-  // conversion, or loaded-image ranges excluded. Left as a named gap rather than a
-  // change that boots nothing.
-  //
-  // Measured on the detect probe, with the watch address shared through ASAN_INFO so
-  // every image could see it: mGlobalRecord's redzone read F9,F9,F9,F9 at registration
-  // and 00,00,00,00 at the access, and exactly ONE writer touched it -- this line,
-  // reached from CoreAddRange+0x55f with a 0x12B000 extent over a 32-byte global.
-  // The benchmark row was a MISS with every static precondition correct.
-  //
-  // Added by a4745fc24c "Initial ASan port"; upstream edk2 has no UnpoisonPages at all,
-  // so this is ours to get right.
-  //
-  UnpoisonPages (AddedStart, EFI_SIZE_TO_PAGES (AddedEnd - AddedStart + 1));
-
   mMapDepth += 1;
   ASSERT (mMapDepth < MAX_MAP_DEPTH);
 
@@ -478,6 +449,16 @@ PromoteMemoryResource (
         Entry->EndAddress,
         Entry->Capabilities & ~(EFI_MEMORY_PRESENT | EFI_MEMORY_INITIALIZED | EFI_MEMORY_TESTED | EFI_MEMORY_RUNTIME)
         );
+
+      //
+      // Memory the DXE map has never held, so nothing live can be in it, but PEI leaves
+      // its own poisoning behind over low memory. Let it enter the map addressable.
+      //
+      UnpoisonPages (
+        Entry->BaseAddress,
+        EFI_SIZE_TO_PAGES (Entry->EndAddress - Entry->BaseAddress + 1)
+        );
+
       CoreFreeMemoryMapStack ();
 
       Promoted = TRUE;
@@ -503,6 +484,12 @@ PromoteMemoryResource (
         Descriptor.Capabilities & ~(EFI_MEMORY_PRESENT | EFI_MEMORY_INITIALIZED |
                                     EFI_MEMORY_TESTED | EFI_MEMORY_RUNTIME)
         );
+
+      //
+      // These came back from the freed-page guard, so they still carry the free magic
+      // PoisonPages wrote when they were released. They are about to be allocatable.
+      //
+      UnpoisonPages (StartAddress, EFI_SIZE_TO_PAGES (EndAddress - StartAddress + 1));
     }
   }
 
@@ -616,6 +603,14 @@ CoreAddMemoryDescriptor (
   CoreAcquireMemoryLock ();
   End = Start + LShiftU64 (NumberOfPages, EFI_PAGE_SHIFT) - 1;
   CoreAddRange (Type, Start, End, Attribute);
+
+  //
+  // The map has never held this range either. Every caller is GCD initialisation, which
+  // runs before the first driver is dispatched, so there are no module globals to lose
+  // and no allocation to keep poisoned -- what this clears is PEI's leftover shadow.
+  //
+  UnpoisonPages (Start, (UINTN)NumberOfPages);
+
   CoreFreeMemoryMapStack ();
   CoreReleaseMemoryLock ();
 
@@ -968,6 +963,46 @@ CoreConvertPagesEx (
         (MemType != EfiConventionalMemory))
     {
       CoreAddRange (MemType, Start, RangeEnd, Attribute);
+    }
+
+    //
+    // Clear the shadow for pages that have just come OUT of EfiConventionalMemory. That
+    // is the allocation transition, and it is the only conversion that needs it: the
+    // range still carries the free magic PoisonPages wrote when it was last released, so
+    // without this the first access to the new allocation reports a use-after-free.
+    //
+    // ChangingType guarantees exactly one side of the conversion is EfiConventionalMemory
+    // -- the compatibility check above returns EFI_NOT_FOUND otherwise -- so under
+    // ChangingType, MemType != EfiConventionalMemory means the range was free and is now
+    // allocated.
+    //
+    // The two cases this deliberately leaves alone:
+    //
+    //  - allocated -> EfiConventionalMemory. CoreInternalFreePages and CoreFreePoolPages
+    //    both re-poison the whole range with kAsanHeapFreeMagic right after the
+    //    conversion, so unpoisoning here only to have it overwritten was dead work.
+    //
+    //  - attribute-only changes, where ChangingType is FALSE. These come from
+    //    CoreUpdateMemoryAttributes and run over memory that is live and loaded.
+    //
+    // The second one is what broke detection, back when the unpoison lived in
+    // CoreAddRange and ran for every insertion. GLOBAL redzones were the casualty:
+    // __asan_register_globals writes them exactly once at module init and nothing ever
+    // rewrites them, while heap and stack redzones are continuously re-poisoned by the
+    // allocator and by compiler-emitted frame code and so survive being blanked.
+    // Measured, with the watch address shared through ASAN_INFO so every image could see
+    // it: SanBenchDxe's mGlobalRecord redzone read F9,F9,F9,F9 at registration and
+    // 00,00,00,00 at the access, and exactly one writer touched it -- the old
+    // CoreAddRange line, reached with a 0x12B000 extent around a 32-byte global.
+    //
+    // Gating that old line on Type == EfiConventionalMemory was tried and boots nothing,
+    // which is this condition inverted: it withholds the unpoison from the allocation
+    // path, so every freshly allocated page keeps its free magic and the first write to
+    // it is reported as a use-after-free. The condition had to move to the caller that
+    // knows what kind of conversion this is, which is here.
+    //
+    if (ChangingType && (MemType != EfiConventionalMemory)) {
+      UnpoisonPages (Start, EFI_SIZE_TO_PAGES (RangeEnd - Start + 1));
     }
 
     if (ChangingType && (MemType == EfiConventionalMemory)) {
@@ -1640,8 +1675,9 @@ CoreInternalFreePages (
   // Poison the range now it is free, so a later read or write of it is reported.
   // Pool.c already does this for pool frees; without it here a use-after-free on a
   // page allocation is invisible, and pages are what drivers use for larger buffers.
-  // It has to happen after the conversion: CoreConvertPages adds the range back to
-  // the memory map through CoreAddRange, which unpoisons it.
+  // It has to happen after the conversion, which writes into the range: CoreAddRange
+  // zeroes the page at address 0 and CoreConvertPagesEx calls DEBUG_CLEAR_MEMORY over
+  // everything it converts to EfiConventionalMemory.
   //
   if (!EFI_ERROR (Status)) {
     PoisonPages (Memory, NumberOfPages, kAsanHeapFreeMagic);
@@ -2178,8 +2214,8 @@ CoreFreePoolPages (
   //
   // Large pool allocations are backed by pages and freed through here rather
   // than CoreInternalFreePages, so they miss the poisoning done there. Poison
-  // them too, after the conversion, since CoreConvertPages unpoisons the range
-  // when it adds it back to the memory map.
+  // them too, and after the conversion, because CoreConvertPagesEx writes into the
+  // range it converts to EfiConventionalMemory.
   //
   PoisonPages (Memory, NumberOfPages, kAsanHeapFreeMagic);
 }
