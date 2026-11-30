@@ -246,18 +246,45 @@ CoreAddRange (
   InsertTailList (&gMemoryMap, &mMapStack[mMapDepth].Link);
 
   //
-  // No shadow work here, deliberately. CoreAddRange runs for every memory-map insertion
-  // and cannot tell its callers apart: CoreAddMemoryDescriptor and PromoteMemoryResource
-  // are adding memory the map has never held, while CoreConvertPagesEx is re-inserting
-  // memory that may be live and loaded. Only the caller knows which, so each one clears
-  // the shadow for itself -- see the UnpoisonPages calls in all three.
+  // No shadow work here, deliberately, and this comment is the one place the whole policy
+  // is written down. CoreAddRange runs for every memory-map insertion and cannot tell its
+  // three callers apart -- it sees only a type, and for an attribute change it sees the
+  // type of whatever is already there:
+  //
+  //   CoreConvertPagesEx      re-inserting memory already in the map, possibly live and
+  //                           loaded. UNPOISONS, gated on ChangingType; see the long
+  //                           comment there for why both directions and not attributes.
+  //   CoreAddMemoryDescriptor memory the map has never held, during GCD initialisation.
+  //                           UNPOISONS: it describes non-conventional ranges from the
+  //                           memory-allocation HOBs, which are already owned and so are
+  //                           never cleared by an allocation later, and it is the only
+  //                           thing that clears PEI's leftover shadow.
+  //   PromoteMemoryResource   also memory the map has never held, but always added as
+  //                           EfiConventionalMemory -- memory becoming FREE. NOTHING.
+  //                           Free memory's shadow is cleared by the allocation
+  //                           conversion that hands it out, and nothing reads or writes
+  //                           those pages in between, so a hook there is dead work. It
+  //                           also had a second cost: every hook here is an edit the
+  //                           PORT has to carry to the edk2 versions we do not fork, and
+  //                           upstream keeps changing this function. Between the port
+  //                           base 1eeca0750a and edk2-stable202608 the
+  //                           CoreGetMemorySpaceDescriptor call below was wrapped in an
+  //                           if (!EFI_ERROR (...)) and the CoreAddRange under it
+  //                           re-indented -- so our edit and upstream's landed in the
+  //                           same region, apply_asan.py's `git apply --3way` left a
+  //                           conflict its resolver would not take, and run 46523533661
+  //                           stopped at "conflicts REMAINING 1" with the firmware never
+  //                           built. The same mismatch is worse on the plain-`patch`
+  //                           path instrument.py uses: measured, it placed the hunk 289
+  //                           lines away inside CoreConvertPagesEx with fuzz 2, an
+  //                           UnpoisonPages (StartAddress, ...) in a function that has
+  //                           no StartAddress, and desynchronised every later hunk.
   //
   // It used to be done here, over [Start, End], and that was wrong twice over: the merge
   // above widens Start and End across every adjoining descriptor, so the blanked extent
   // reached 31 MB from a single AddRange; and running at all on a conversion over live
   // memory erased the shadow of whatever occupied it. Both faults are structurally gone
-  // now, because a caller only ever names the range it asked for. See CoreConvertPagesEx
-  // for which conversions still need it and why the rest must not have it.
+  // now, because a caller only ever names the range it asked for.
   //
   // The call was added here by a4745fc24c "Initial ASan port"; upstream edk2 has no
   // UnpoisonPages at all, so this is ours to get right.
@@ -449,16 +476,6 @@ PromoteMemoryResource (
         Entry->EndAddress,
         Entry->Capabilities & ~(EFI_MEMORY_PRESENT | EFI_MEMORY_INITIALIZED | EFI_MEMORY_TESTED | EFI_MEMORY_RUNTIME)
         );
-
-      //
-      // Memory the DXE map has never held, so nothing live can be in it, but PEI leaves
-      // its own poisoning behind over low memory. Let it enter the map addressable.
-      //
-      UnpoisonPages (
-        Entry->BaseAddress,
-        EFI_SIZE_TO_PAGES (Entry->EndAddress - Entry->BaseAddress + 1)
-        );
-
       CoreFreeMemoryMapStack ();
 
       Promoted = TRUE;
@@ -484,12 +501,6 @@ PromoteMemoryResource (
         Descriptor.Capabilities & ~(EFI_MEMORY_PRESENT | EFI_MEMORY_INITIALIZED |
                                     EFI_MEMORY_TESTED | EFI_MEMORY_RUNTIME)
         );
-
-      //
-      // These came back from the freed-page guard, so they still carry the free magic
-      // PoisonPages wrote when they were released. They are about to be allocatable.
-      //
-      UnpoisonPages (StartAddress, EFI_SIZE_TO_PAGES (EndAddress - StartAddress + 1));
     }
   }
 
