@@ -1,0 +1,62 @@
+## @file
+#  Damn Vulnerable SMI Handler (DVSH), vendored as a second SMM ground-truth source.
+#
+#  Fifty intentional bugs behind one SMI handler, written by someone else against
+#  someone else's detectors -- which is the point. SanBenchSmm is six heap commands
+#  written against ours. See DvshSmm.c's banner for what this adds that ours cannot say.
+#
+#  Upstream: Wenzel/tsffs, branch tutorial-dvsh-fuzzuer-asan,
+#  examples/tutorials/edk2-smm-dvsh. The C file is produced by scripts/vendor_dvsh.py;
+#  this INF is ours, because the library set is where their build and this one differ.
+#
+#  Built only under SAN_BENCH. Never ship this.
+#
+#  Copyright (C) 2024 Intel Corporation
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION              = 0x00010005
+  BASE_NAME                = DvshSmm
+  FILE_GUID                = 259e0fe3-8b57-4e63-935a-d83def7feb02
+  MODULE_TYPE              = DXE_SMM_DRIVER
+  VERSION_STRING           = 1.0
+  PI_SPECIFICATION_VERSION = 0x0001000A
+  ENTRY_POINT              = DvshSmiEntryPoint
+
+[Sources]
+  DvshSmm.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  SmmServicesTableLib
+  BaseMemoryLib
+  #
+  # DVSH formats its own markers. BasePrintLib allocates nothing, so it is SMM-safe; the
+  # markers stay byte-identical to upstream's so their report.py can read our logs.
+  #
+  PrintLib
+  #
+  # For SerialOutput, the wire the reports themselves arrive on. Named here rather than
+  # left to the platform's NULL| resolution, because a module that calls into AsanLib
+  # without asking for it links only by accident.
+  #
+  # Deliberately NOT MemoryAllocationLib, which upstream's INF does list. Its SMM
+  # FreePool ends in ASSERT_EFI_ERROR; with PcdDebugPropertyMask at 0x2F that is a
+  # CpuDeadLoop, and a CpuDeadLoop inside an SMI takes the guest with it. DVSH's
+  # double-free command makes the second free fail on purpose, so linking that library
+  # would hang this machine on exactly one row. Upstream survives it by hooking
+  # CpuDeadLoop to signal TSFFS (their edk2-harness-assert.patch); we have no such
+  # escape, so DvshSmm.c calls gSmst directly.
+  #
+  AsanLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid      ## CONSUMES
+
+[Depex]
+  TRUE

@@ -36,6 +36,7 @@
 #include <Protocol/SanBench.h>
 #include <Protocol/SmmCommunication.h>
 #include <Guid/PiSmmCommunicationRegionTable.h>
+#include <Guid/DvshSmiCommunication.h>
 
 //
 // Announce on the wire the sanitizers report on, not through DEBUG. The two are
@@ -544,6 +545,149 @@ CaseSmmPageUseAfterFree (
 // the heap with them last. A selected run ignores the order entirely, which is the point
 // of having the selector.
 //
+//
+// The vendored DVSH handler's own wire. A second raise function rather than a parameter
+// on SmmRaise, because the two requests are different structs and the whole value of
+// vendoring DVSH is that its struct stays byte-identical to upstream's -- their
+// gen_seeds.py packs it as "<IIQQII" plus 256 data bytes, and a seed crafted against
+// their tree has to replay here unchanged.
+//
+// Everything SmmRaise's comment says about the buffer applies here too and is not
+// repeated: it must be the region SmmCommunicationBufferDxe publishes, not a pool
+// allocation, or SmmIsBufferOutsideSmmValid rejects it with EFI_ACCESS_DENIED before any
+// handler runs.
+//
+STATIC
+VOID
+DvshRaise (
+  IN UINT32  Command,
+  IN UINT64  Address,
+  IN UINT64  Value,
+  IN UINT32  Size,
+  IN UINT32  Index
+  )
+{
+  EFI_SMM_COMMUNICATE_HEADER  *Header;
+  DVSH_SMI_REQUEST            *Request;
+  UINT8                       *Buffer;
+  UINTN                       Total;
+  UINTN                       Walk;
+  EFI_STATUS                  Status;
+  EFI_GUID                    Handler;
+
+  if (mSmmComm == NULL) {
+    SerialOutput ("SanBenchDrive: no SMM communication protocol -- not attempted\n");
+    return;
+  }
+
+  Total  = OFFSET_OF (EFI_SMM_COMMUNICATE_HEADER, Data) + sizeof (DVSH_SMI_REQUEST);
+  Buffer = SmmCommRegion (Total);
+  if (Buffer == NULL) {
+    SerialOutput ("SanBenchDrive: no SMM communication region -- not attempted\n");
+    return;
+  }
+
+  for (Walk = 0; Walk < Total; Walk++) {
+    Buffer[Walk] = 0;
+  }
+
+  Handler            = (EFI_GUID)DVSH_SMI_HANDLER_GUID;
+  Header             = (EFI_SMM_COMMUNICATE_HEADER *)Buffer;
+  Header->HeaderGuid = Handler;
+  //
+  // The handler rejects anything shorter than one request and says so on the wire, so
+  // this is the one field that must not be guessed. Payload only, header excluded.
+  //
+  Header->MessageLength = sizeof (DVSH_SMI_REQUEST);
+
+  Request          = (DVSH_SMI_REQUEST *)Header->Data;
+  Request->Command = Command;
+  Request->Address = Address;
+  Request->Value   = Value;
+  Request->Size    = Size;
+  Request->Index   = Index;
+
+  Status = mSmmComm->Communicate (mSmmComm, Buffer, &Total);
+  if (EFI_ERROR (Status)) {
+    SerialOutput ("SanBenchDrive: the SMI was not delivered, status=");
+    SmmRaiseStatus (Status);
+    SerialOutput (" -- not attempted\n");
+  }
+}
+
+//
+// One row per DVSH command, GENERATED from the vendored header rather than typed: the
+// arguments match their gen_seeds.py ARGS table entry for entry, and
+// scripts/detection_classes_check.py asserts this table and that header name the same
+// set, so a command added upstream cannot arrive without a row.
+//
+// These rows are reachable only by name. A whole-sequence run stops at the mCases table
+// below and never enters this one -- fifty more commands is an hour of boots, three of
+// them take the handler's frame or the SMM pool with them, and the default board's
+// meaning should not change because a second source was vendored in.
+//
+typedef struct {
+  CONST CHAR8    *Name;
+  UINT32         Command;
+  UINT64         Value;
+  UINT32         Size;
+  UINT32         Index;
+  BOOLEAN        Destructive;
+} DVSH_CASE;
+
+STATIC CONST DVSH_CASE  mDvshCases[] = {
+  { "dvsh-raw-read-mem",                         DvshCmdRawReadMem,                           0, 16,  0, FALSE },
+  { "dvsh-raw-write-mem",                        DvshCmdRawWriteMem,                          0, 16,  0, FALSE },
+  { "dvsh-smm-callout",                          DvshCmdSmmCallout,                           0,  0,  0, FALSE },
+  { "dvsh-smram-write",                          DvshCmdSmramWrite,                           0,  1,  0, FALSE },
+  { "dvsh-corrupted-function-pointer",           DvshCmdCorruptedFunctionPointer,             0,  0,  0, TRUE  },
+  { "dvsh-signed-int-overflow",                  DvshCmdSignedIntOverflow,                    1,  0,  0, FALSE },
+  { "dvsh-int-underflow",                        DvshCmdIntUnderflow,                         0,  0,  0, FALSE },
+  { "dvsh-shift-out-of-bounds",                  DvshCmdShiftOutOfBounds,                     0, 32,  0, FALSE },
+  { "dvsh-array-index-out-of-bounds",            DvshCmdArrayIndexOutOfBounds,                0,  0, 16, FALSE },
+  { "dvsh-misaligned-access",                    DvshCmdMisalignedAccess,                     0,  0,  0, FALSE },
+  { "dvsh-divide-by-zero",                       DvshCmdDivideByZero,                         0,  0,  0, FALSE },
+  { "dvsh-null-deref",                           DvshCmdNullDeref,                            0,  0,  0, FALSE },
+  { "dvsh-pointer-arith-overflow",               DvshCmdPointerArithOverflow,                 0,  0,  0, FALSE },
+  { "dvsh-invalid-bool-enum-load",               DvshCmdInvalidBoolEnumLoad,                  0,  0,  0, FALSE },
+  { "dvsh-heap-oob-read-overflow-1byte",         DvshCmdHeapOobReadOverflow1Byte,             0,  0,  0, FALSE },
+  { "dvsh-heap-oob-write-overflow-1byte",        DvshCmdHeapOobWriteOverflow1Byte,            0,  0,  0, FALSE },
+  { "dvsh-stack-oob-write-overflow-1byte",       DvshCmdStackOobWriteOverflow1Byte,           0,  0,  0, FALSE },
+  { "dvsh-use-after-free",                       DvshCmdUseAfterFree,                         0,  0,  0, FALSE },
+  { "dvsh-double-free",                          DvshCmdDoubleFree,                           0,  0,  0, TRUE  },
+  { "dvsh-global-oob-read-overflow-1byte",       DvshCmdGlobalOobReadOverflow1Byte,           0,  0,  0, FALSE },
+  { "dvsh-use-after-return",                     DvshCmdUseAfterReturn,                       0,  0,  0, FALSE },
+  { "dvsh-use-after-scope",                      DvshCmdUseAfterScope,                        0,  0,  0, FALSE },
+  { "dvsh-uninitialized-read",                   DvshCmdUninitializedRead,                    0,  0,  0, FALSE },
+  { "dvsh-stack-canary-smash",                   DvshCmdStackCanarySmash,                     4,  0,  0, TRUE  },
+  { "dvsh-invalid-bool",                         DvshCmdInvalidBool,                          0,  0,  0, FALSE },
+  { "dvsh-unreachable",                          DvshCmdUnreachable,                          0,  0,  0, FALSE },
+  { "dvsh-vla-bound",                            DvshCmdVlaBound,                             0,  0,  0, FALSE },
+  { "dvsh-nonnull-attribute",                    DvshCmdNonnullAttribute,                     0,  0,  0, FALSE },
+  { "dvsh-returns-nonnull-attribute",            DvshCmdReturnsNonnullAttribute,              0,  0,  0, FALSE },
+  { "dvsh-builtin",                              DvshCmdBuiltin,                              0,  0,  0, FALSE },
+  { "dvsh-heap-oob-read-overflow-huge",          DvshCmdHeapOobReadOverflowHuge,              0,  0,  0, FALSE },
+  { "dvsh-heap-oob-read-underflow-1byte",        DvshCmdHeapOobReadUnderflow1Byte,            0,  0,  0, FALSE },
+  { "dvsh-heap-oob-read-underflow-huge",         DvshCmdHeapOobReadUnderflowHuge,             0,  0,  0, FALSE },
+  { "dvsh-heap-oob-write-overflow-huge",         DvshCmdHeapOobWriteOverflowHuge,             0,  0,  0, FALSE },
+  { "dvsh-heap-oob-write-underflow-1byte",       DvshCmdHeapOobWriteUnderflow1Byte,           0,  0,  0, FALSE },
+  { "dvsh-heap-oob-write-underflow-huge",        DvshCmdHeapOobWriteUnderflowHuge,            0,  0,  0, FALSE },
+  { "dvsh-stack-oob-read-overflow-1byte",        DvshCmdStackOobReadOverflow1Byte,            0,  0,  0, FALSE },
+  { "dvsh-stack-oob-read-overflow-huge",         DvshCmdStackOobReadOverflowHuge,             0,  0,  0, FALSE },
+  { "dvsh-stack-oob-read-underflow-1byte",       DvshCmdStackOobReadUnderflow1Byte,           0,  0,  0, FALSE },
+  { "dvsh-stack-oob-read-underflow-huge",        DvshCmdStackOobReadUnderflowHuge,            0,  0,  0, FALSE },
+  { "dvsh-stack-oob-write-overflow-huge",        DvshCmdStackOobWriteOverflowHuge,            0,  0,  0, FALSE },
+  { "dvsh-stack-oob-write-underflow-1byte",      DvshCmdStackOobWriteUnderflow1Byte,          0,  0,  0, FALSE },
+  { "dvsh-stack-oob-write-underflow-huge",       DvshCmdStackOobWriteUnderflowHuge,           0,  0,  0, FALSE },
+  { "dvsh-global-oob-read-overflow-huge",        DvshCmdGlobalOobReadOverflowHuge,            0,  0,  0, FALSE },
+  { "dvsh-global-oob-read-underflow-1byte",      DvshCmdGlobalOobReadUnderflow1Byte,          0,  0,  0, FALSE },
+  { "dvsh-global-oob-read-underflow-huge",       DvshCmdGlobalOobReadUnderflowHuge,           0,  0,  0, FALSE },
+  { "dvsh-global-oob-write-overflow-1byte",      DvshCmdGlobalOobWriteOverflow1Byte,          0,  0,  0, FALSE },
+  { "dvsh-global-oob-write-overflow-huge",       DvshCmdGlobalOobWriteOverflowHuge,           0,  0,  0, FALSE },
+  { "dvsh-global-oob-write-underflow-1byte",     DvshCmdGlobalOobWriteUnderflow1Byte,         0,  0,  0, FALSE },
+  { "dvsh-global-oob-write-underflow-huge",      DvshCmdGlobalOobWriteUnderflowHuge,          0,  0,  0, FALSE },
+};
+
 STATIC CONST SAN_BENCH_ENTRY  mCases[] = {
   { "control",                CaseControl,             FALSE },
   { "heap-buffer-overflow",   CaseHeapOverflow,        FALSE },
@@ -787,6 +931,40 @@ SanBenchDriveEntry (
         (Index + 1 < ARRAY_SIZE (mCases)))
     {
       SerialOutput ("SanBenchDrive: stopping -- the rest need one boot each\n");
+      break;
+    }
+  }
+
+  //
+  // The DVSH table, by name only. Deliberately after the loop above and guarded on a
+  // selector having been given, for the reason the table's own comment states.
+  //
+  // Address is passed as 0 rather than carried per row. Only one command reads it in a
+  // way a constant could serve -- smram-write, which wants a writable byte INSIDE SMRAM
+  // -- and that address is DvshSmm's load address plus the offset of a symbol in it,
+  // which upstream's gen_seeds.py resolves from the boot log and the .debug file. With 0
+  // the command degenerates into raw-write-mem at a non-canonical address, which is a
+  // real row and not the row it is named after: scored, with that written down, rather
+  // than quietly reported as the SMRAM case.
+  //
+  if (Want[0] != '\0') {
+    for (Index = 0; Index < ARRAY_SIZE (mDvshCases); Index++) {
+      if (!SameName (Want, mDvshCases[Index].Name)) {
+        continue;
+      }
+
+      Matched = TRUE;
+      SerialOutput ("SanBenchDrive: expect ");
+      SerialOutput (mDvshCases[Index].Name);
+      SerialOutput ("\n");
+
+      DvshRaise (
+        mDvshCases[Index].Command,
+        0,
+        mDvshCases[Index].Value,
+        mDvshCases[Index].Size,
+        mDvshCases[Index].Index
+        );
       break;
     }
   }

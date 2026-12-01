@@ -1167,6 +1167,47 @@
       *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) -mllvm -asan-stack=0
   }
 !endif
+!ifdef SAN_BENCH
+  #
+  # The same ground truth again, from outside. DvshSmm is the Damn Vulnerable SMI
+  # Handler, vendored from Wenzel/tsffs -- fifty commands laid out as a grid (heap,
+  # stack, global x read, write x overflow, underflow x one byte, huge offset) plus the
+  # lifetime and UBSan families. SanBenchSmm is six heap commands written against our
+  # own detectors; this one was written against someone else's, which is the only kind
+  # of benchmark that can find a blind spot we share with our own test.
+  #
+  # Five UBSan checks are turned OFF here and the reason is not taste: AsanLib defines
+  # 21 __ubsan_handle_* reporters and NOT these five --
+  # load_invalid_value (bool, enum), nonnull_arg, nonnull_return_v1, invalid_builtin,
+  # vla_bound_not_positive. Nothing in this tree had ever referenced them, because
+  # edk2's BOOLEAN is an unsigned char rather than a C _Bool, __attribute__((nonnull))
+  # is vanishingly rare and VLAs are not used -- so $(ASAN_SAN_FLAGS) could carry a bare
+  # -fsanitize=undefined and link. DVSH exercises all five ON PURPOSE, one command each,
+  # so compiling it with the platform flags unchanged fails at link. That is a real gap
+  # in the runtime and the five rows are scored MISS with this reason attached, rather
+  # than dropped: writing the handlers is the fix, silencing the rows is not.
+  #
+  # -mllvm -asan-stack=0 is behind a knob instead of being hardcoded as it is above,
+  # because DVSH's eight stack rows are the only measurement of SMM stack coverage this
+  # tree has ever been able to make, and they are dead while the flag is on. Upstream's
+  # own build omits it and reports stack faults caught inside SMRAM on the Simics QSP
+  # board, so the experiment is worth running here. It defaults to the safe arm: the
+  # compiler writes frame redzones inline and unconditionally, bypassing AsanLib's
+  # MEM_TO_SHADOW range guard, and this module's stack is the SMM stack in TSEG. The
+  # shadow does cover TSEG by construction -- see the reservation in PlatformPei -- but
+  # "the shadow covers it" and "SMM stacks are tracked" are different claims and only
+  # the first is established. Flip ONE knob per run; two at once is how a result stops
+  # being attributable.
+  #
+  MdeModulePkg/Universal/DvshSmm/DvshSmm.inf {
+    <BuildOptions>
+!if "$(DVSH_SMM_STACK)" == "TRUE"
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) $(DVSH_NO_UBSAN_HANDLERS)
+!else
+      *_CLANGSAN_X64_SAN_FLAGS == $(ASAN_SAN_FLAGS) $(DVSH_NO_UBSAN_HANDLERS) -mllvm -asan-stack=0
+!endif
+  }
+!endif
 !ifdef ASAN_FAULT_PROTOCOL
   #
   # A driver that is wrong on purpose. It is the positive control for the path a campaign

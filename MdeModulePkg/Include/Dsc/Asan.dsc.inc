@@ -81,6 +81,27 @@
   #
   DEFINE ASAN_USE_AFTER_SCOPE = FALSE
 !endif
+!ifndef DVSH_SMM_STACK
+  #
+  # Stack instrumentation for the vendored DVSH handler only. OFF by default; see the
+  # DvshSmm component block in the platform DSC for what turning it on is asking and why
+  # the answer is not already known. Nothing else in the build reads this.
+  #
+  DEFINE DVSH_SMM_STACK = FALSE
+!endif
+  #
+  # The five UBSan checks AsanLib has no reporter for. Restated as a define rather than
+  # written into the one component block that needs it, so that adding a sixth DVSH-like
+  # module cannot quietly disagree with this list -- and so the list has somewhere to be
+  # explained once. "enum" is ours, not upstream's: it lowers to the same
+  # __ubsan_handle_load_invalid_value as "bool", and leaving it on would link-fail on the
+  # first enum-typed load even though DVSH has no command for it.
+  #
+  # The fix for all five is 5 reporters in AsanLib/Asan.c beside the 21 already there,
+  # at which point this define becomes empty and the rows score. Until then they are the
+  # measured, named cost of not having written them.
+  #
+  DEFINE DVSH_NO_UBSAN_HANDLERS = -fno-sanitize=bool,enum,nonnull-attribute,returns-nonnull-attribute,builtin,vla-bound
   #
   # Named so an opt-in site can restate it -- and every site in the platform DSC now
   # restates it by reference rather than by value. Six of them used to carry the flag

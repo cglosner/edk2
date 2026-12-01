@@ -416,6 +416,7 @@ INF  MdeModulePkg/Universal/LockBox/SmmLockBox/SmmLockBox.inf
 INF  UefiCpuPkg/PiSmmCpuDxeSmm/PiSmmCpuDxeSmm.inf
 !ifdef $(SAN_BENCH)
 INF  MdeModulePkg/Universal/SanBenchSmm/SanBenchSmm.inf
+INF  MdeModulePkg/Universal/DvshSmm/DvshSmm.inf
 !endif
 
 #
