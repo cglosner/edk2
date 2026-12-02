@@ -396,11 +396,18 @@ AsanInitializeShadowMemory (
   // The ceiling is the TSEG base, not LowMemory. TSEG is carved off the TOP of low
   // memory -- PlatformInitLib's MemDetect publishes [1MB, LowMemory - TsegSize) as system
   // memory and TsegSize above it as reserved -- so comparing against LowMemory lets the
-  // shadow be placed INSIDE SMRAM and still pass. It does not happen on the guests used
-  // today (LowMemory 0x20000000 with a 64MB TSEG leaves 8MB of shadow ending at
-  // 0x8FFFFFF, far below the 0x1C000000 TSEG base), and it starts happening below about
-  // 165MB of low memory with a 64MB TSEG. The failure would be quiet and total: the SMM
-  // core would allocate out of the region holding its own shadow.
+  // shadow be placed INSIDE SMRAM and still pass. It does not happen on the guests we
+  // actually run: LowMemory 0x80000000 with the 16MB TSEG QEMU offers puts a 256MB
+  // shadow at 0x5000000-0x14FFFFFF, far below the 0x7F000000 TSEG base. It starts
+  // happening below about 165MB of low memory with a 64MB TSEG -- solving
+  // 0x5000000 + L/8 > L - 64MB gives L < 164.57MB, so 164MB is the largest whole
+  // megabyte that still fails. The failure would be quiet and total: the SMM core
+  // would allocate out of the region holding its own shadow.
+  //
+  // An earlier version of this comment worked the example at LowMemory 0x20000000 and
+  // called the result "8MB of shadow". The shift is >> 3, so that is 64MB, not 8MB --
+  // the end address 0x8FFFFFF was right and the size was off by a factor of eight, on
+  // a guest geometry none of our configurations use.
   //
   ShadowCeiling = (UINT64)PlatformInfoHob->LowMemory;
   if (PlatformInfoHob->SmmSmramRequire) {
